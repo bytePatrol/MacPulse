@@ -1,10 +1,18 @@
+// Plain value types for whole-system metrics (CPU, memory, disk), the samples drawn on
+// the history charts, and the error type every live reader throws. No logic lives here
+// beyond small derived properties such as `usedPercent`.
+
 import Foundation
+
+// MARK: - App info
 
 /// App-wide constants shared by the UI, the app bundle, and tests.
 public enum MacPulseInfo {
     public static let appName = "MacPulse"
     public static let version = "1.0"
 }
+
+// MARK: - System metrics
 
 /// Whole-system CPU utilisation across all cores.
 public struct CPUUsage: Sendable, Equatable {
@@ -33,6 +41,7 @@ public struct MemoryUsage: Sendable, Equatable {
         self.compressedSavingsBytes = compressedSavingsBytes
     }
 
+    /// RAM not counted as used (never negative).
     public var availableBytes: UInt64 { totalBytes > usedBytes ? totalBytes - usedBytes : 0 }
     /// 0...100.
     public var usedPercent: Double {
@@ -51,6 +60,7 @@ public struct DiskUsage: Sendable, Equatable {
         self.availableBytes = availableBytes
     }
 
+    /// Space in use, derived from total minus available (never negative).
     public var usedBytes: UInt64 { totalBytes > availableBytes ? totalBytes - availableBytes : 0 }
     /// 0...100.
     public var usedPercent: Double {
@@ -73,6 +83,8 @@ public struct SystemSnapshot: Sendable, Equatable {
     }
 }
 
+// MARK: - Chart history
+
 /// A single point on a history chart. `value` is a percentage, 0...100.
 public struct MetricSample: Sendable, Equatable, Identifiable {
     public var timestamp: Date
@@ -83,15 +95,22 @@ public struct MetricSample: Sendable, Equatable, Identifiable {
         self.value = value
     }
 
+    /// Charts identify points by time; two samples never share a timestamp.
     public var id: Date { timestamp }
 }
 
+// MARK: - Errors
+
+/// Why a live reader could not produce a value. The stores turn these into the
+/// short messages shown in the dashboard's warning banners.
 public enum MetricsError: Error, Equatable, Sendable {
     /// A Mach/kernel call returned a non-success code.
     case kernelCallFailed(call: String, code: Int32)
     /// Volume capacity could not be read.
     case volumeInfoUnavailable(path: String)
 }
+
+// MARK: - Helpers
 
 extension UInt64 {
     /// `self + other`, clamped to `UInt64.max` instead of trapping on overflow.

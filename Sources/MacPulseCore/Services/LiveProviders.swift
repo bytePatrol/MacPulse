@@ -1,9 +1,21 @@
+// The live, macOS-specific readers for whole-system CPU, memory and disk, plus
+// `LiveSystemMetricsProvider`, which combines all three into one `SystemSnapshot`.
+// These are the only places that talk to the kernel for system-wide numbers;
+// everything above them works with the plain value types in Models.swift.
+
 import Foundation
 import Darwin
 
+// MARK: - CPU
+
+/// Measures total CPU utilisation by comparing the kernel's per-core tick counters
+/// (user / system / idle / nice) between two readings. Busy % = non-idle ticks / all ticks.
+/// The very first call has no earlier reading, so it waits ~0.15 s and measures across that.
 public final class LiveCPUUsageProvider: CPUUsageProviding, @unchecked Sendable {
     private let lock = NSLock()
+    /// Last accepted tick counts, when they were taken, and the result they produced.
     private var previousReading: (ticks: host_cpu_load_info_data_t, uptime: TimeInterval, usage: CPUUsage)?
+    /// Calls closer together than this reuse the last result instead of measuring noise.
     private let minimumSampleInterval: TimeInterval = 0.25
 
     public init() {}
@@ -57,6 +69,7 @@ public final class LiveCPUUsageProvider: CPUUsageProviding, @unchecked Sendable 
         return usage
     }
 
+    /// Sums every core's cumulative tick counters into one `host_cpu_load_info` value.
     private func readTicks() throws -> host_cpu_load_info_data_t {
         var cpuCount: natural_t = 0
         var info: processor_info_array_t?
@@ -94,6 +107,10 @@ public final class LiveCPUUsageProvider: CPUUsageProviding, @unchecked Sendable 
     }
 }
 
+// MARK: - Memory
+
+/// Reads VM statistics and computes "Memory Used" the way Activity Monitor does:
+/// app memory (internal pages minus purgeable) + wired + compressed.
 public final class LiveMemoryUsageProvider: MemoryUsageProviding, @unchecked Sendable {
     public init() {}
 
@@ -113,10 +130,12 @@ public final class LiveMemoryUsageProvider: MemoryUsageProviding, @unchecked Sen
             throw MetricsError.kernelCallFailed(call: "host_statistics64(HOST_VM_INFO64)", code: result)
         }
 
+        // Pages -> bytes. App memory excludes purgeable pages macOS can drop at any time.
         let total = ProcessInfo.processInfo.physicalMemory
         let usedPages = max(0, Int64(info.internal_page_count) - Int64(info.purgeable_count)
             + Int64(info.wire_count) + Int64(info.compressor_page_count))
         let used = UInt64(usedPages) * UInt64(vm_kernel_page_size)
+        // How much the compressor saves: original size of compressed data minus the RAM it takes.
         let uncompressedPages = UInt64(info.total_uncompressed_pages_in_compressor)
         let compressedPages = UInt64(info.compressor_page_count)
         let savedPages = uncompressedPages > compressedPages ? uncompressedPages - compressedPages : 0
@@ -126,7 +145,12 @@ public final class LiveMemoryUsageProvider: MemoryUsageProviding, @unchecked Sen
     }
 }
 
+// MARK: - Disk
+
+/// Reads total and available capacity of a volume (the startup disk by default).
+/// "Available" includes purgeable space, matching Finder.
 public final class LiveDiskUsageProvider: DiskUsageProviding, @unchecked Sendable {
+    /// The volume to measure.
     public let volumeURL: URL
 
     public init(volumeURL: URL = URL(fileURLWithPath: "/")) {
@@ -158,6 +182,10 @@ public final class LiveDiskUsageProvider: DiskUsageProviding, @unchecked Sendabl
     }
 }
 
+// MARK: - Combined snapshot
+
+/// The production `SystemMetricsProviding`: asks the three readers above in turn and
+/// stamps the result with the current time. Each reader can be swapped in tests.
 public final class LiveSystemMetricsProvider: SystemMetricsProviding, @unchecked Sendable {
     private let cpu: any CPUUsageProviding
     private let memory: any MemoryUsageProviding

@@ -1,9 +1,26 @@
+// LiveProcessListProvider: reads every process the current user is allowed to inspect.
+//
+// For each process it records: PID, parent and "responsible" PID (macOS's own idea of
+// which app owns a helper), name, executable path, cumulative CPU time, memory
+// footprint, and for interpreters (node, python…) the script name.
+//
+// Shared memory: some programs (databases especially) map one large shared buffer into
+// many processes, and each process's footprint includes it, so simply adding footprints
+// would count it many times. Measuring shared regions means walking every memory region
+// of a process, which is slow, so it is done in the background for a few large
+// candidates and cached per process; scans themselves never wait for it (except the
+// first analysis, briefly, via `initialMemorySnapshot`).
+
 import Foundation
 import Darwin
 
 /// Reads all processes the current user may inspect (proc_listallpids / proc_pidinfo /
 /// proc_pid_rusage / proc_pidpath, responsible PID via the system responsibility API).
 public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sendable {
+    // MARK: - Types and state
+
+    /// Distinguishes a process from a later one that reuses the same PID
+    /// (same PID + same start time + same executable = same process).
     private struct ProcessIdentity: Equatable {
         let pid: pid_t
         let startSeconds: UInt64
@@ -11,6 +28,8 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         let executablePath: String?
     }
 
+    /// Cached shared-memory measurement for one process.
+    /// `objects` maps a VM object id to its resident bytes; `lastAttempt` is a monotonic time.
     private struct SharedMemoryEntry {
         let identity: ProcessIdentity
         var lastAttempt: UInt64
@@ -18,12 +37,19 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         var hasMeasurement: Bool
     }
 
+    /// Guards `sharedMemoryCache` and `pendingRegions`, which the background queue also touches.
     private let cacheLock = NSLock()
+    /// Serial background queue that walks memory regions, one process at a time.
     private let regionQueue = DispatchQueue(label: "MacPulse.shared-memory-regions", qos: .utility)
+    /// Latest measurement per PID; dropped when the process exits or the PID is reused.
     private var sharedMemoryCache: [pid_t: SharedMemoryEntry] = [:]
+    /// Processes queued for (or currently being) measured.
     private var pendingRegions: [pid_t: ProcessIdentity] = [:]
+    /// Each process is re-measured at most every 10 seconds.
     private let regionRefreshNanoseconds: UInt64 = 10_000_000_000
 
+    /// macOS's private `responsibility_get_pid_responsible_for_pid`, looked up at runtime.
+    /// It maps e.g. a browser's content process to the browser. nil if unavailable.
     private typealias ResponsibilityFunction = @convention(c) (pid_t) -> pid_t
     private static let responsibility: ResponsibilityFunction? = {
         guard let handle = dlopen(nil, RTLD_NOW) else { return nil }
@@ -34,6 +60,10 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
 
     public init() {}
 
+    // MARK: - Reading the process list
+
+    /// Takes one reading of every process. Processes that exist but can't be read
+    /// (owned by root or another user) are only counted, in `unreadableProcessCount`.
     public func currentProcessList() throws -> ProcessListSnapshot {
         let timestamp = Date()
         let uptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
@@ -42,6 +72,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         guard result == KERN_SUCCESS, timebase.denom > 0 else {
             throw MetricsError.kernelCallFailed(call: "mach_timebase_info", code: result)
         }
+        // Step 1: list every PID, growing the buffer if processes appear meanwhile.
         let estimate = proc_listallpids(nil, 0)
         guard estimate > 0 else {
             throw MetricsError.kernelCallFailed(call: "proc_listallpids", code: errno)
@@ -59,6 +90,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
             pids = [pid_t](repeating: 0, count: pids.count * 2)
         } while true
 
+        // Step 2: read each process's task, BSD and resource-usage info.
         var processes: [ProcessSample] = []
         var identities: [pid_t: ProcessIdentity] = [:]
         processes.reserveCapacity(Int(count))
@@ -79,6 +111,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
                 continue
             }
 
+            // Name: the kernel's short name, else the executable's file name, else "PID n".
             let path = Self.executablePath(pid: pid)
             let pathName = path.map { URL(fileURLWithPath: $0).lastPathComponent }
             var nameBuffer = [CChar](repeating: 0, count: 1025)
@@ -87,6 +120,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
             }
             let name = nameRead > 0 ? String(cString: nameBuffer) : pathName ?? "PID \(pid)"
             let responsible = Self.responsibility?(pid) ?? pid
+            // CPU time is reported in Mach ticks; convert to nanoseconds.
             let ticks = task.pti_total_user.addingSaturating(task.pti_total_system)
             let cpuTime = Self.nanoseconds(ticks: ticks, timebase: timebase)
             let executableName = pathName ?? name
@@ -100,11 +134,16 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
                 scriptName: ProcessArguments.scriptName(pid: pid, executableName: executableName)
             ))
         }
+        // Step 3: attach cached shared-memory measurements and queue new ones.
         applySharedMemoryCache(to: &processes, identities: identities)
         return ProcessListSnapshot(timestamp: timestamp, uptimeNanoseconds: uptime,
             processes: processes, unreadableProcessCount: unreadable)
     }
 
+    // MARK: - Shared-memory measurement
+
+    /// Waits (until `deadline`, a monotonic time in ns) for queued measurements to finish,
+    /// then returns `snapshot` with them attached.
     /// Only the first InsightsStore analysis waits for this cache. Ordinary scans
     /// always return immediately, including while region walks are in progress.
     func initialMemorySnapshot(_ snapshot: ProcessListSnapshot, deadline: UInt64) async throws -> ProcessListSnapshot {
@@ -117,6 +156,9 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         return snapshotWithCachedMemory(snapshot)
     }
 
+    /// Copies cached measurements onto `processes` and schedules background measurement for
+    /// candidates: any executable running as 3+ processes that together use at least 1 GB.
+    /// Candidates without a measurement yet are flagged `sharedMemoryPending`.
     private func applySharedMemoryCache(to processes: inout [ProcessSample], identities: [pid_t: ProcessIdentity]) {
         let byExecutable = Dictionary(grouping: processes.filter { $0.executablePath != nil }, by: { $0.executablePath! })
         // Large repeated executables are the only candidates. Prioritising the
@@ -169,12 +211,15 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         }
     }
 
+    /// True while any background measurement is queued or running.
     private func hasPendingRegions() -> Bool {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         return !pendingRegions.isEmpty
     }
 
+    /// Returns `snapshot` with the latest cached measurements attached, skipping any entry
+    /// that belongs to a process started after the snapshot (PID reuse).
     private func snapshotWithCachedMemory(_ snapshot: ProcessListSnapshot) -> ProcessListSnapshot {
         cacheLock.lock()
         defer { cacheLock.unlock() }
@@ -193,6 +238,9 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         return updated
     }
 
+    // MARK: - Kernel helpers
+
+    /// True if the process with `identity.pid` is still the same process (start time and path match).
     private static func matchesCurrentProcess(_ identity: ProcessIdentity) -> Bool {
         guard let bsd = pidInfo(identity.pid, PROC_PIDTBSDINFO, into: proc_bsdinfo()),
               bsd.pbi_start_tvsec == identity.startSeconds,
@@ -209,6 +257,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         return read == size ? info : nil
     }
 
+    /// Full path of the process's executable, or nil if it can't be read.
     private static func executablePath(pid: pid_t) -> String? {
         // PROC_PIDPATHINFO_MAXSIZE is a compound C macro unavailable to
         // Swift; its SDK definition is four times MAXPATHLEN.
@@ -217,6 +266,9 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         return pathRead > 0 ? String(cString: buffer) : nil
     }
 
+    /// Walks every memory region of `pid` and returns resident bytes of shared, anonymous
+    /// (not file-backed) regions, keyed by VM object id so the same object seen in several
+    /// processes can be counted once. nil if no region could be read.
     private static func sharedAnonymousMemory(pid: pid_t) -> [UInt32: UInt64]? {
         var address: UInt64 = 0
         var objects: [UInt32: UInt64] = [:]
@@ -245,6 +297,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         return objects
     }
 
+    /// Converts Mach absolute-time ticks to nanoseconds without overflowing.
     private static func nanoseconds(ticks: UInt64, timebase: mach_timebase_info_data_t) -> UInt64 {
         let product = ticks.multipliedFullWidth(by: UInt64(timebase.numer))
         let divisor = UInt64(timebase.denom)

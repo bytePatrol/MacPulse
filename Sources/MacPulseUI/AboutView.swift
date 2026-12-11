@@ -1,6 +1,10 @@
+// The small About window opened from the app menu ("About MacPulse").
+// Static content only; the name and version come from `MacPulseInfo`.
+
 import SwiftUI
 import MacPulseCore
 
+/// App icon, name, version, one-line description and copyright, on a material background.
 public struct AboutView: View {
     public init() {}
 

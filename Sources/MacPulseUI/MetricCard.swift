@@ -1,5 +1,11 @@
+// The building blocks of the dashboard's cards, then the three metric cards themselves.
+// Every card in the app (including the Top CPU / Top Memory lists) uses
+// `MetricCardContainer` and/or `cardBackground()`, so they all look the same.
+
 import SwiftUI
 import MacPulseCore
+
+// MARK: - Card chrome (shared by every card)
 
 /// Reusable card container styled for modern macOS (materials, rounded corners, semantic borders).
 public struct MetricCardContainer<Content: View>: View {
@@ -65,7 +71,10 @@ extension View {
     }
 }
 
+// MARK: - Metric card pieces
+
 /// Dynamic gauge tint color reflecting system load (semantic colors).
+/// Accent below 60%, orange below 85%, red above.
 private func loadColor(for percent: Double) -> Color {
     switch percent {
     case ..<60:
@@ -109,6 +118,8 @@ private struct PercentGauge: View {
     }
 }
 
+// MARK: - CPU card
+
 /// CPU metric card displaying current utilisation percentage and gauge.
 public struct CPUCardView: View {
     public let usage: CPUUsage
@@ -136,6 +147,8 @@ public struct CPUCardView: View {
         }
     }
 }
+
+// MARK: - Memory card
 
 /// Memory metric card displaying used bytes vs total, available bytes, and used percentage.
 public struct MemoryCardView: View {
@@ -170,6 +183,8 @@ public struct MemoryCardView: View {
         }
     }
 }
+
+// MARK: - Disk card
 
 /// Disk metric card displaying used bytes, available bytes, total capacity, and used percentage.
 public struct DiskCardView: View {

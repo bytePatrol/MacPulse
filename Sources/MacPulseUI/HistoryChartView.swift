@@ -1,6 +1,12 @@
+// The 60-second history charts. `HistoryChartView` is the generic card (title, current
+// value, area + line chart on a fixed 0–100% axis); `CPUHistoryChartView` and
+// `MemoryHistoryChartView` are thin wrappers that pick its title, icon and colour.
+
 import SwiftUI
 import Charts
 import MacPulseCore
+
+// MARK: - Generic chart card
 
 /// A Swift Charts line/area chart displaying metric history over a sliding time window.
 public struct HistoryChartView: View {
@@ -24,16 +30,20 @@ public struct HistoryChartView: View {
         self.historyWindow = max(1, historyWindow)
     }
 
+    /// The newest sample; its value is shown in the header.
     private var currentSample: MetricSample? {
         samples.last
     }
 
+    /// Always exactly `historyWindow` seconds wide, ending at the newest sample, so the
+    /// chart scrolls smoothly instead of stretching while history fills up.
     private var xDomain: ClosedRange<Date> {
         let end = currentSample?.timestamp ?? Date()
         let start = end.addingTimeInterval(-historyWindow)
         return start...end
     }
 
+    /// Fill under the line: the tint fading to almost transparent.
     private var gradient: LinearGradient {
         LinearGradient(
             colors: [tintColor.opacity(0.35), tintColor.opacity(0.02)],
@@ -57,6 +67,9 @@ public struct HistoryChartView: View {
         .cardBackground()
     }
 
+    // MARK: Pieces
+
+    /// Icon, title and the current value.
     private var headerView: some View {
         HStack(spacing: 8) {
             IconBadge(icon: icon, color: tintColor)
@@ -76,6 +89,7 @@ public struct HistoryChartView: View {
         }
     }
 
+    /// Shown before the first sample arrives.
     private var emptyStateView: some View {
         VStack(spacing: 8) {
             Spacer()
@@ -90,6 +104,7 @@ public struct HistoryChartView: View {
         .frame(maxWidth: .infinity, minHeight: 180)
     }
 
+    /// Area + line marks, dashed grid lines, % labels on Y and clock times on X.
     private var chartView: some View {
         Chart {
             ForEach(samples) { (sample: MetricSample) in
@@ -143,6 +158,8 @@ public struct HistoryChartView: View {
         .animation(.easeInOut(duration: 0.25), value: samples)
     }
 }
+
+// MARK: - CPU and memory variants
 
 /// Swift Charts line/area chart specialized for CPU history.
 public struct CPUHistoryChartView: View {

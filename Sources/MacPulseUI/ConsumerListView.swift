@@ -1,12 +1,22 @@
+// The Top CPU and Top Memory cards in "What's using your Mac".
+//
+// Structure: ConsumerListView (the card) -> ConsumerRowView (one app per row) ->
+// MemberProcessList (that app's processes, shown when the row is clicked).
+// `ConsumerMetric` holds everything that differs between the two cards (title, colour,
+// which number to show), so the views themselves are shared.
+
 import AppKit
 import SwiftUI
 import MacPulseCore
+
+// MARK: - Metric (CPU vs memory)
 
 /// Which figure a consumer list ranks and draws its bars by.
 public enum ConsumerMetric: Sendable {
     case cpu
     case memory
 
+    /// Card title.
     var title: String {
         switch self {
         case .cpu: return "Top CPU"
@@ -14,6 +24,7 @@ public enum ConsumerMetric: Sendable {
         }
     }
 
+    /// SF Symbol in the card title.
     var icon: String {
         switch self {
         case .cpu: return "cpu"
@@ -29,6 +40,7 @@ public enum ConsumerMetric: Sendable {
         }
     }
 
+    /// Shown when the list has no rows.
     var emptyMessage: String {
         switch self {
         case .cpu: return "Nothing is using noticeable CPU right now."
@@ -36,6 +48,7 @@ public enum ConsumerMetric: Sendable {
         }
     }
 
+    /// The number at the right end of a row: "18%" or "6.1 GB".
     func value(of group: ConsumerGroup) -> String {
         switch self {
         case .cpu: return formatUsagePercent(group.cpuPercent)
@@ -59,6 +72,8 @@ public enum ConsumerMetric: Sendable {
         }
     }
 }
+
+// MARK: - List card
 
 /// A "Top CPU" or "Top Memory" card. Clicking a row expands its member processes.
 public struct ConsumerListView: View {
@@ -91,6 +106,7 @@ public struct ConsumerListView: View {
         }
     }
 
+    /// A `Bool` binding for one row that reads and writes `expandedGroupIDs`.
     private func expansionBinding(for id: String) -> Binding<Bool> {
         Binding(
             get: { expandedGroupIDs.contains(id) },
@@ -105,6 +121,8 @@ public struct ConsumerListView: View {
     }
 }
 
+// MARK: - Row
+
 /// One app (or tool/service) row: icon, name, process count, a thin bar and the value.
 public struct ConsumerRowView: View {
     public let group: ConsumerGroup
@@ -117,10 +135,12 @@ public struct ConsumerRowView: View {
         self._isExpanded = isExpanded
     }
 
+    /// Rows with member processes can be clicked open; the remainder row has none.
     private var canExpand: Bool {
         !group.processes.isEmpty
     }
 
+    /// "14 processes" next to the name, or nil when it would be misleading.
     private var processCaption: String? {
         // The remainder group may have no unreadable processes behind it; "0 processes" would mislead.
         if group.kind == .otherSystem && group.processCount == 0 {
@@ -153,6 +173,7 @@ public struct ConsumerRowView: View {
         }
     }
 
+    /// The always-visible part: icon, name, process count, value, bar and chevron.
     private var summaryLine: some View {
         HStack(alignment: .center, spacing: 10) {
             ConsumerIcon(group: group)
@@ -234,15 +255,19 @@ public struct ConsumerRowView: View {
         return parts.joined(separator: ", ")
     }
 
+    /// Tooltip explaining the "macOS & background services" row.
     private var otherSystemHelp: String {
         "Everything MacPulse can't attribute to an app: system processes that need admin rights to inspect, plus macOS's own CPU and memory overhead."
     }
 }
 
+// MARK: - Expanded process list
+
 /// The member processes of an expanded group: name, CPU and memory.
 private struct MemberProcessList: View {
     let group: ConsumerGroup
 
+    /// Members beyond the ones listed (only the heaviest few are kept).
     private var hiddenCount: Int {
         max(0, group.processCount - group.processes.count)
     }
@@ -299,10 +324,13 @@ private struct MemberProcessList: View {
     }
 }
 
+// MARK: - Icon and bar
+
 /// The app's own icon for .app groups; an SF Symbol per kind otherwise.
 private struct ConsumerIcon: View {
     let group: ConsumerGroup
 
+    /// Fallback symbol for groups without an app icon.
     private var symbol: String {
         switch group.kind {
         case .app: return "app"
@@ -366,6 +394,7 @@ private struct UsageBar: View {
         .accessibilityHidden(true)
     }
 
+    /// Width of the coloured part for the given total width.
     private func fillWidth(in width: CGFloat) -> CGFloat {
         let clamped = min(max(fraction, 0), 1)
         guard clamped > 0 else { return 0 }

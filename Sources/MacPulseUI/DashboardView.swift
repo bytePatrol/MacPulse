@@ -1,6 +1,16 @@
+// DashboardView: the entire main window, top to bottom:
+//   1. header: app name and the Refresh button (Cmd-R)
+//   2. a warning banner, only if the last system sample failed
+//   3. three metric cards (CPU, Memory, Disk) -> MetricCard.swift
+//   4. two 60-second history charts -> HistoryChartView.swift
+//   5. "What's using your Mac" -> UsageSummaryView.swift
+// Until the first sample arrives, 3 and 4 are replaced by a "Collecting data…" placeholder.
+
 import SwiftUI
 import MacPulseCore
 
+/// The main window's content. Reads `MetricsStore` (and optionally `InsightsStore`); never writes to them
+/// except through the Refresh button.
 public struct DashboardView: View {
     private let store: MetricsStore
     /// "What's using your Mac" source; the section is hidden when nil.
@@ -110,6 +120,8 @@ public struct DashboardView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }
+
+// MARK: - Previews
 
 #if DEBUG
 private struct PreviewSystemMetricsProvider: SystemMetricsProviding {

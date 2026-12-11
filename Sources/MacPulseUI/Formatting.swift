@@ -1,4 +1,9 @@
+// Number-to-text helpers used by every view, so the same quantity always reads the same
+// way across the app ("23%", "6.1 GB", "14 processes"). Covered by FormattingTests.
+
 import Foundation
+
+// MARK: - Bytes
 
 /// Formats a byte count representing RAM using `.memory` count style (1024-based).
 public func formatMemoryBytes(_ bytes: UInt64) -> String {
@@ -10,9 +15,12 @@ public func formatDiskBytes(_ bytes: UInt64) -> String {
     formatBytes(bytes, style: .file)
 }
 
+/// Shared implementation: clamps to Int64 (the formatter's input type) and formats.
 private func formatBytes(_ bytes: UInt64, style: ByteCountFormatter.CountStyle) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: style)
 }
+
+// MARK: - Percentages
 
 /// Formats a percentage value (0...100) as an integer percentage string (e.g. "23%").
 public func formatPercent(_ percent: Double) -> String {
@@ -24,6 +32,7 @@ public func formatPercentPrecise(_ percent: Double) -> String {
     String(format: "%.1f%%", clampedPercent(percent))
 }
 
+/// Keeps percentages inside 0...100 before display.
 private func clampedPercent(_ percent: Double) -> Double { max(0, min(100, percent)) }
 
 /// Formats a usage share as a whole percentage, but "<1%" for small non-zero values so that
@@ -31,6 +40,8 @@ private func clampedPercent(_ percent: Double) -> Double { max(0, min(100, perce
 public func formatUsagePercent(_ percent: Double) -> String {
     percent > 0 && percent < 0.5 ? "<1%" : formatPercent(percent)
 }
+
+// MARK: - Counts and durations
 
 /// Formats a process count with the right plural (e.g. "1 process", "14 processes").
 public func formatProcessCount(_ count: Int) -> String {
@@ -46,6 +57,8 @@ public func formatAveragingWindow(_ seconds: Double) -> String {
     }
     return "\(Int(clamped.rounded())) s"
 }
+
+// MARK: - Namespace
 
 /// Namespace providing convenient access to all metric formatters.
 public enum MetricFormatting {

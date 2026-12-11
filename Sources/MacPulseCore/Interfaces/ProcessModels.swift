@@ -1,4 +1,11 @@
-// Feature: "What's using your Mac" — per-app CPU/memory attribution and a plain-English summary.
+// Data types for the "What's using your Mac" feature: per-app CPU/memory attribution
+// and a plain-English summary.
+//
+// The pipeline has two halves, and this file is split the same way:
+//   1. Raw readings: `LiveProcessListProvider` fills `ProcessSample`s into a
+//      `ProcessListSnapshot`, one per scan.
+//   2. Analysed output: `UsageAnalyzer` turns two snapshots into `ConsumerGroup`s
+//      (one per app/tool/service) and a `UsageSummary`, which `InsightsStore` publishes.
 import Foundation
 
 // MARK: - Raw process readings (produced by ProcessListProviding)
@@ -73,6 +80,7 @@ public struct ProcessListSnapshot: Sendable, Equatable {
 
 // MARK: - Analysed output (produced by UsageAnalyzer, published by InsightsStore)
 
+/// What kind of thing a `ConsumerGroup` is. Decides its icon and some summary wording.
 public enum ConsumerKind: String, Sendable, Equatable {
     /// Grouped under an application bundle (.app).
     case app
@@ -99,6 +107,7 @@ public struct ProcessUsage: Sendable, Equatable, Identifiable {
         self.memoryBytes = memoryBytes
     }
 
+    /// PIDs are unique within one snapshot, so they identify rows in the expanded list.
     public var id: Int32 { pid }
 }
 
@@ -150,7 +159,12 @@ public struct ConsumerGroup: Sendable, Equatable, Identifiable {
 }
 
 public enum InsightSeverity: String, Sendable, Equatable {
-    case info, notice, warning
+    /// Neutral background information (grey).
+    case info
+    /// Worth knowing, not a problem (blue).
+    case notice
+    /// Something the user may want to act on (orange).
+    case warning
 }
 
 /// One plain-English observation, e.g. "Firefox runs 14 processes; together they use 6.1 GB."
@@ -206,6 +220,8 @@ public struct UsageSummary: Sendable, Equatable {
         self.cpuAveragedOverSeconds = cpuAveragedOverSeconds
     }
 }
+
+// MARK: - Provider protocol
 
 /// Reads every accessible process. Must be callable off the main thread.
 public protocol ProcessListProviding: Sendable {

@@ -1,17 +1,29 @@
-// Interpreter identity uses argv only, never environment values.
+// ProcessArguments: names interpreter processes after the script they run, so the UI can
+// show "node (server.js)" instead of several identical "node" rows.
+//
+// Privacy: only the argument list (argv) is read, never environment variables, and inline
+// code (`node -e "…"`, `python -c "…"`) is never reported, since it may contain secrets.
 import Foundation
 import Darwin
 
+/// Namespace for detecting interpreters and extracting their script name from argv.
 enum ProcessArguments {
+    // MARK: - Interpreter detection
+
+    /// True for executables that run a script given as an argument (node, python3.11, ruby…).
     static func isInterpreter(_ name: String) -> Bool {
         ["node", "bun", "deno", "python", "ruby", "perl", "java", "php"].contains(name)
             || name.hasPrefix("python3")
     }
 
+    /// The executable's file name ("node"), falling back to the process name.
     static func executableName(_ process: ProcessSample) -> String {
         process.executablePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? process.name
     }
 
+    // MARK: - Reading argv from the kernel
+
+    /// Largest possible argument block (kern.argmax), used to size the read buffer.
     private static let argumentCapacity: Int = {
         var limit: Int32 = 0
         var size = MemoryLayout<Int32>.size
@@ -20,6 +32,8 @@ enum ProcessArguments {
         return Int(limit)
     }()
 
+    /// Reads `pid`'s argv with `sysctl(KERN_PROCARGS2)` and returns its script name.
+    /// Returns nil for non-interpreters, unreadable processes, or no script argument.
     static func scriptName(pid: pid_t, executableName: String) -> String? {
         guard isInterpreter(executableName), argumentCapacity > 0 else { return nil }
         var bytes = [UInt8](repeating: 0, count: argumentCapacity)
@@ -49,8 +63,14 @@ enum ProcessArguments {
         return scriptName(in: arguments, executableName: executableName)
     }
 
+    // MARK: - Parsing argv
+
+    /// Finds the script in an interpreter's argv: the first positional argument after
+    /// skipping options (and their values), or the module after `-m`. Returns only the file
+    /// name ("cpu-load.ts"), and nil for inline code (`-e`, `-c`, `-p`) or stdin (`-`).
     static func scriptName(in arguments: [String], executableName: String) -> String? {
         guard isInterpreter(executableName) else { return nil }
+        // Options whose next argument is a value, not the script.
         let takesOperand: Set<String> = [
             "-r", "--require", "--import", "--loader", "--experimental-loader", "--conditions", "-C",
             "-W", "-X", "-I", "-E", "--encoding", "-cp", "-classpath", "--class-path",
@@ -84,5 +104,6 @@ enum ProcessArguments {
         return nil
     }
 
+    /// nil for empty strings, so callers never get "" as a script name.
     private static func nonempty(_ value: String) -> String? { value.isEmpty ? nil : value }
 }

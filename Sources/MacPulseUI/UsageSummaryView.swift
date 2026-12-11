@@ -1,5 +1,13 @@
+// The "What's using your Mac" section: title, the summary card (headline + insights),
+// then the Top CPU and Top Memory lists side by side (stacked in narrow windows).
+//
+// `UsageSummaryView` reads `InsightsStore`; `UsageSummaryContentView` takes plain values,
+// which lets previews and tests render any state without a running store.
+
 import SwiftUI
 import MacPulseCore
+
+// MARK: - Section
 
 /// The "What's using your Mac" dashboard section.
 public struct UsageSummaryView: View {
@@ -73,6 +81,8 @@ public struct UsageSummaryContentView: View {
     }
 }
 
+// MARK: - Summary card
+
 /// Headline, insight rows and the analysis caption.
 public struct UsageSummaryCardView: View {
     public let summary: UsageSummary
@@ -117,6 +127,9 @@ public struct UsageSummaryCardView: View {
     }
 }
 
+// MARK: - Insight row
+
+/// One insight: a severity-coloured symbol and its sentence.
 private struct InsightRow: View {
     let insight: UsageInsight
 
@@ -128,6 +141,7 @@ private struct InsightRow: View {
         }
     }
 
+    /// Spoken by VoiceOver in place of the symbol.
     private var severityLabel: String {
         switch insight.severity {
         case .info: return "Info"
@@ -153,6 +167,8 @@ private struct InsightRow: View {
     }
 }
 
+// MARK: - Adaptive two-column layout
+
 /// Lays its subviews out side by side in equal-width, equal-height columns, or stacks them
 /// when the width can't give every column `minColumnWidth`. Unlike `ViewThatFits`, switching
 /// keeps each subview's identity, so expanded rows stay expanded.
@@ -175,6 +191,8 @@ struct AdaptiveColumnsLayout: Layout {
         }
     }
 
+    /// Computes every subview's frame: equal columns of the tallest height if they fit,
+    /// otherwise one full-width row each.
     private func arrange(width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
         guard !subviews.isEmpty else { return (.zero, []) }
         let count = CGFloat(subviews.count)
@@ -212,6 +230,8 @@ struct AdaptiveColumnsLayout: Layout {
         return (CGSize(width: totalWidth, height: y - spacing), frames)
     }
 }
+
+// MARK: - Preview data and previews
 
 #if DEBUG
 /// Preview-only processes: a multi-process browser, an IDE with a busy compiler helper, a CLI
