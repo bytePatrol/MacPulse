@@ -23,11 +23,7 @@ public struct MetricCardContainer<Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.headline)
-                    .foregroundStyle(iconColor)
-                    .frame(width: 24, height: 24)
-                    .background(iconColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                IconBadge(icon: icon, color: iconColor)
 
                 Text(title)
                     .font(.headline)
@@ -40,11 +36,32 @@ public struct MetricCardContainer<Content: View>: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
-        )
+        .cardBackground()
+    }
+}
+
+/// A card title's SF Symbol on a soft tinted square.
+struct IconBadge: View {
+    let icon: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.headline)
+            .foregroundStyle(color)
+            .frame(width: 24, height: 24)
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+extension View {
+    /// The shared card look: material fill, rounded corners and a hairline border.
+    func cardBackground() -> some View {
+        background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
+            )
     }
 }
 
@@ -60,6 +77,38 @@ private func loadColor(for percent: Double) -> Color {
     }
 }
 
+/// Large percentage, caption and a tinted linear gauge: the top of every metric card.
+private struct PercentGauge: View {
+    let percent: Double
+    let caption: String
+    let accessibilityLabel: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(formatPercent(percent))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+
+                Text(caption)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+            }
+
+            Gauge(value: max(0, min(100, percent)), in: 0...100) {
+                EmptyView()
+            }
+            .gaugeStyle(.accessoryLinearCapacity)
+            .labelsHidden()
+            .accessibilityLabel(accessibilityLabel)
+            .tint(loadColor(for: percent))
+        }
+    }
+}
+
 /// CPU metric card displaying current utilisation percentage and gauge.
 public struct CPUCardView: View {
     public let usage: CPUUsage
@@ -71,26 +120,7 @@ public struct CPUCardView: View {
     public var body: some View {
         MetricCardContainer(title: "CPU", icon: "cpu", iconColor: loadColor(for: usage.percent)) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(formatPercent(usage.percent))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-
-                    Text("utilization")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-                }
-
-                Gauge(value: max(0, min(100, usage.percent)), in: 0...100) {
-                    EmptyView()
-                }
-                .gaugeStyle(.accessoryLinearCapacity)
-                .labelsHidden()
-                .accessibilityLabel("CPU Load")
-                .tint(loadColor(for: usage.percent))
+                PercentGauge(percent: usage.percent, caption: "utilization", accessibilityLabel: "CPU Load")
 
                 HStack {
                     Text("System Load")
@@ -118,26 +148,7 @@ public struct MemoryCardView: View {
     public var body: some View {
         MetricCardContainer(title: "Memory", icon: "memorychip", iconColor: loadColor(for: usage.usedPercent)) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(formatPercent(usage.usedPercent))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-
-                    Text("used")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-                }
-
-                Gauge(value: max(0, min(100, usage.usedPercent)), in: 0...100) {
-                    EmptyView()
-                }
-                .gaugeStyle(.accessoryLinearCapacity)
-                .labelsHidden()
-                .accessibilityLabel("Memory")
-                .tint(loadColor(for: usage.usedPercent))
+                PercentGauge(percent: usage.usedPercent, caption: "used", accessibilityLabel: "Memory")
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Used \(formatMemoryBytes(usage.usedBytes)) of \(formatMemoryBytes(usage.totalBytes))")
@@ -171,26 +182,7 @@ public struct DiskCardView: View {
     public var body: some View {
         MetricCardContainer(title: "Disk", icon: "internaldrive", iconColor: loadColor(for: usage.usedPercent)) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(formatPercent(usage.usedPercent))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-
-                    Text("used")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-                }
-
-                Gauge(value: max(0, min(100, usage.usedPercent)), in: 0...100) {
-                    EmptyView()
-                }
-                .gaugeStyle(.accessoryLinearCapacity)
-                .labelsHidden()
-                .accessibilityLabel("Disk")
-                .tint(loadColor(for: usage.usedPercent))
+                PercentGauge(percent: usage.usedPercent, caption: "used", accessibilityLabel: "Disk")
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {

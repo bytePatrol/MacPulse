@@ -64,46 +64,32 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         processes.reserveCapacity(Int(count))
         var unreadable = 0
         for pid in Set(pids.prefix(Int(count))).sorted() where pid > 0 {
-            var task = proc_taskinfo()
-            var bsd = proc_bsdinfo()
             var usage = rusage_info_v4()
-            let taskSize = MemoryLayout<proc_taskinfo>.stride
-            let bsdSize = MemoryLayout<proc_bsdinfo>.stride
-            let taskRead = withUnsafeMutablePointer(to: &task) {
-                proc_pidinfo(pid, PROC_PIDTASKINFO, 0, $0, Int32(taskSize))
-            }
-            let bsdRead = withUnsafeMutablePointer(to: &bsd) {
-                proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, $0, Int32(bsdSize))
-            }
             let usageRead = withUnsafeMutablePointer(to: &usage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                     proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
                 }
             }
-            guard taskRead == taskSize, bsdRead == bsdSize, usageRead == 0 else {
+            guard let task = Self.pidInfo(pid, PROC_PIDTASKINFO, into: proc_taskinfo()),
+                  let bsd = Self.pidInfo(pid, PROC_PIDTBSDINFO, into: proc_bsdinfo()),
+                  usageRead == 0 else {
                 // Exited processes are absent, not inaccessible. EPERM still
                 // proves a process exists and belongs in the unreadable count.
                 if kill(pid, 0) == 0 || errno != ESRCH { unreadable += 1 }
                 continue
             }
 
-            // PROC_PIDPATHINFO_MAXSIZE is a compound C macro unavailable to
-            // Swift; its SDK definition is four times MAXPATHLEN.
-            var pathBuffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN) + 1)
-            let pathRead = pathBuffer.withUnsafeMutableBytes {
-                proc_pidpath(pid, $0.baseAddress, UInt32($0.count - 1))
-            }
-            let path = pathRead > 0 ? String(cString: pathBuffer) : nil
+            let path = Self.executablePath(pid: pid)
+            let pathName = path.map { URL(fileURLWithPath: $0).lastPathComponent }
             var nameBuffer = [CChar](repeating: 0, count: 1025)
             let nameRead = nameBuffer.withUnsafeMutableBytes {
                 proc_name(pid, $0.baseAddress, UInt32($0.count - 1))
             }
-            let name = nameRead > 0 ? String(cString: nameBuffer)
-                : path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "PID \(pid)"
+            let name = nameRead > 0 ? String(cString: nameBuffer) : pathName ?? "PID \(pid)"
             let responsible = Self.responsibility?(pid) ?? pid
-            let (ticks, overflow) = task.pti_total_user.addingReportingOverflow(task.pti_total_system)
-            let cpuTime = Self.nanoseconds(ticks: overflow ? UInt64.max : ticks, timebase: timebase)
-            let executableName = path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? name
+            let ticks = task.pti_total_user.addingSaturating(task.pti_total_system)
+            let cpuTime = Self.nanoseconds(ticks: ticks, timebase: timebase)
+            let executableName = pathName ?? name
             identities[pid] = ProcessIdentity(pid: pid, startSeconds: bsd.pbi_start_tvsec,
                 startMicroseconds: bsd.pbi_start_tvusec, executablePath: path)
             processes.append(ProcessSample(
@@ -136,10 +122,7 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
         // Large repeated executables are the only candidates. Prioritising the
         // largest groups warms database shared buffers before smaller candidates.
         let candidates = byExecutable.values.compactMap { members -> (UInt64, [ProcessSample])? in
-            let bytes = members.reduce(UInt64(0)) {
-                let (sum, overflow) = $0.addingReportingOverflow($1.memoryFootprintBytes)
-                return overflow ? UInt64.max : sum
-            }
+            let bytes = members.reduce(UInt64(0)) { $0.addingSaturating($1.memoryFootprintBytes) }
             return members.count >= 3 && bytes >= 1_073_741_824 ? (bytes, members) : nil
         }.sorted { $0.0 > $1.0 }
         let candidatePIDs = Set(candidates.flatMap { $0.1.map(\.pid) })
@@ -211,15 +194,27 @@ public final class LiveProcessListProvider: ProcessListProviding, @unchecked Sen
     }
 
     private static func matchesCurrentProcess(_ identity: ProcessIdentity) -> Bool {
-        var bsd = proc_bsdinfo()
-        let size = MemoryLayout<proc_bsdinfo>.stride
-        let result = withUnsafeMutablePointer(to: &bsd) { proc_pidinfo(identity.pid, PROC_PIDTBSDINFO, 0, $0, Int32(size)) }
-        guard result == size, bsd.pbi_start_tvsec == identity.startSeconds,
+        guard let bsd = pidInfo(identity.pid, PROC_PIDTBSDINFO, into: proc_bsdinfo()),
+              bsd.pbi_start_tvsec == identity.startSeconds,
               bsd.pbi_start_tvusec == identity.startMicroseconds else { return false }
         guard let expectedPath = identity.executablePath else { return true }
+        return executablePath(pid: identity.pid) == expectedPath
+    }
+
+    /// One fixed-size `proc_pidinfo` record, or nil if it could not be read in full.
+    private static func pidInfo<Info>(_ pid: pid_t, _ flavor: Int32, into empty: Info) -> Info? {
+        var info = empty
+        let size = MemoryLayout<Info>.stride
+        let read = withUnsafeMutablePointer(to: &info) { proc_pidinfo(pid, flavor, 0, $0, Int32(size)) }
+        return read == size ? info : nil
+    }
+
+    private static func executablePath(pid: pid_t) -> String? {
+        // PROC_PIDPATHINFO_MAXSIZE is a compound C macro unavailable to
+        // Swift; its SDK definition is four times MAXPATHLEN.
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN) + 1)
-        let pathRead = buffer.withUnsafeMutableBytes { proc_pidpath(identity.pid, $0.baseAddress, UInt32($0.count - 1)) }
-        return pathRead > 0 && String(cString: buffer) == expectedPath
+        let pathRead = buffer.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count - 1)) }
+        return pathRead > 0 ? String(cString: buffer) : nil
     }
 
     private static func sharedAnonymousMemory(pid: pid_t) -> [UInt32: UInt64]? {

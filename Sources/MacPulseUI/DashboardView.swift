@@ -28,11 +28,9 @@ public struct DashboardView: View {
 
                     Spacer()
 
-                    Button(action: {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
                         store.refresh()
                         insights?.refresh()
-                    }) {
-                        Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     .keyboardShortcut("r", modifiers: .command)
                     .help("Refresh metrics (⌘R)")
@@ -66,11 +64,7 @@ public struct DashboardView: View {
                 if let snapshot = store.latest {
                     // Metric Cards Row
                     LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(minimum: 220), spacing: 16),
-                            GridItem(.flexible(minimum: 220), spacing: 16),
-                            GridItem(.flexible(minimum: 220), spacing: 16)
-                        ],
+                        columns: Array(repeating: GridItem(.flexible(minimum: 220), spacing: 16), count: 3),
                         spacing: 16
                     ) {
                         CPUCardView(usage: snapshot.cpu)
@@ -80,10 +74,7 @@ public struct DashboardView: View {
 
                     // Swift Charts Row
                     LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(minimum: 320), spacing: 16),
-                            GridItem(.flexible(minimum: 320), spacing: 16)
-                        ],
+                        columns: Array(repeating: GridItem(.flexible(minimum: 320), spacing: 16), count: 2),
                         spacing: 16
                     ) {
                         CPUHistoryChartView(samples: store.cpuHistory, historyWindow: store.historyWindow)
@@ -104,11 +95,7 @@ public struct DashboardView: View {
                         Spacer(minLength: 40)
                     }
                     .frame(maxWidth: .infinity, minHeight: 400)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
-                    )
+                    .cardBackground()
                 }
 
                 // "What's using your Mac": independent of the metrics placeholder above.

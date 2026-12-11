@@ -128,14 +128,11 @@ public final class InsightsStore {
             let groups = UsageAnalyzer.groupConsumers(processes: newest.processes,
                 cpuPercentByPID: cpu, physicalMemoryBytes: physicalMemoryBytes)
             let span = Double(newest.uptimeNanoseconds - oldest.uptimeNanoseconds) / 1_000_000_000
+            // Average system CPU over the same window as the per-app figures.
             var system = metrics?.latest
-            if let metrics, system != nil {
-                let samples = metrics.cpuHistory.filter {
-                    $0.timestamp >= oldest.timestamp && $0.timestamp <= newest.timestamp
-                }
-                if !samples.isEmpty {
-                    system?.cpu.percent = samples.reduce(0) { $0 + $1.value } / Double(samples.count)
-                }
+            let samples = metrics?.cpuHistory.filter { $0.timestamp >= oldest.timestamp && $0.timestamp <= newest.timestamp } ?? []
+            if !samples.isEmpty {
+                system?.cpu.percent = samples.reduce(0) { $0 + $1.value } / Double(samples.count)
             }
             summary = UsageAnalyzer.summarize(groups: groups, system: system,
                 measuredProcessCount: newest.processes.count,

@@ -51,7 +51,7 @@ public enum UsageAnalyzer {
             var name: String
             let kind: ConsumerKind
             if terminalHosted {
-                id = process.executablePath.map { "exe:\($0)" } ?? "name:\(process.name)"
+                id = executableID(process)
                 name = process.name
                 kind = .commandLineTool
             } else if let bundle {
@@ -64,7 +64,7 @@ public enum UsageAnalyzer {
                 name = service.name
                 kind = .systemService
             } else {
-                id = owner.executablePath.map { "exe:\($0)" } ?? "name:\(owner.name)"
+                id = executableID(owner)
                 name = owner.name
                 kind = isSystemPath(owner.executablePath) ? .systemService : .commandLineTool
             }
@@ -74,32 +74,28 @@ public enum UsageAnalyzer {
                 let interpreter = ProcessArguments.isInterpreter(ProcessArguments.executableName(process)) ? process : owner
                 if ProcessArguments.isInterpreter(ProcessArguments.executableName(interpreter)),
                    let script = inheritedScript(for: interpreter, byPID: byPID) {
-                    id = (interpreter.executablePath.map { "exe:\($0)" } ?? "name:\(interpreter.name)") + "|\(script)"
+                    id = executableID(interpreter) + "|\(script)"
                     name = "\(interpreter.name) (\(script))"
                 }
             }
             var group = groups[id] ?? ConsumerGroup(id: id, displayName: name, kind: kind,
                 bundlePath: bundle, processCount: 0, cpuPercent: 0, memoryBytes: 0, memoryPercent: 0, processes: [])
             group.sharedMemoryPending = group.sharedMemoryPending || process.sharedMemoryPending
-            let cpu = cpuPercentByPID[process.pid] ?? 0
-            let ownShared = process.sharedMemoryBytesByObject.values.reduce(UInt64(0), addingMemory)
+            let rawCPU = cpuPercentByPID[process.pid] ?? 0
+            let cpu = rawCPU.isFinite ? max(0, rawCPU) : 0
+            let ownShared = process.sharedMemoryBytesByObject.values.reduce(UInt64(0)) { $0.addingSaturating($1) }
             let privateBytes = process.memoryFootprintBytes > ownShared ? process.memoryFootprintBytes - ownShared : 0
-            for (object, bytes) in process.sharedMemoryBytesByObject {
-                let previousBytes = sharedObjectsByGroup[id]?[object] ?? 0
-                sharedObjectsByGroup[id, default: [:]][object] = max(previousBytes, bytes)
-            }
+            sharedObjectsByGroup[id, default: [:]].merge(process.sharedMemoryBytesByObject, uniquingKeysWith: max)
             group.processCount += 1
-            group.cpuPercent += cpu.isFinite ? max(0, cpu) : 0
-            group.memoryBytes = addingMemory(group.memoryBytes, privateBytes)
+            group.cpuPercent += cpu
+            group.memoryBytes = group.memoryBytes.addingSaturating(privateBytes)
             group.processes.append(ProcessUsage(pid: process.pid, name: process.name,
-                cpuPercent: cpu.isFinite ? max(0, cpu) : 0, memoryBytes: privateBytes))
+                cpuPercent: cpu, memoryBytes: privateBytes))
             groups[id] = group
         }
         return groups.values.map { value in
             var group = value
-            if let sharedObjects = sharedObjectsByGroup[group.id] {
-                for bytes in sharedObjects.values { group.memoryBytes = addingMemory(group.memoryBytes, bytes) }
-            }
+            group.memoryBytes = sharedObjectsByGroup[group.id, default: [:]].values.reduce(group.memoryBytes) { $0.addingSaturating($1) }
             group.memoryPercent = physicalMemoryBytes == 0 ? 0 : Double(group.memoryBytes) / Double(physicalMemoryBytes) * 100
             group.processes.sort {
                 if $0.memoryBytes != $1.memoryBytes { return $0.memoryBytes > $1.memoryBytes }
@@ -138,10 +134,10 @@ public enum UsageAnalyzer {
         var rankedGroups = groups.filter { $0.id != otherSystemGroupID }
         if let system {
             let cpu = max(0, system.cpu.percent - rankedGroups.reduce(0) { $0 + $1.cpuPercent })
-            let measuredMemory = rankedGroups.reduce(UInt64(0)) { addingMemory($0, $1.memoryBytes) }
+            let measuredMemory = rankedGroups.reduce(UInt64(0)) { $0.addingSaturating($1.memoryBytes) }
             // Footprints charge compressed pages at their full size. Match that
             // basis before subtracting them from the resident system total.
-            let footprintBudget = addingMemory(system.memory.usedBytes, system.memory.compressedSavingsBytes)
+            let footprintBudget = system.memory.usedBytes.addingSaturating(system.memory.compressedSavingsBytes)
             let memory = footprintBudget > measuredMemory ? footprintBudget - measuredMemory : 0
             if cpu > 0 || memory > 0 {
                 rankedGroups.append(ConsumerGroup(id: otherSystemGroupID, displayName: otherSystemDisplayName,
@@ -198,11 +194,10 @@ public enum UsageAnalyzer {
                     text: "\(app.displayName) runs \(app.processCount) separate processes (tabs, extensions and helpers). MacPulse combines them: \(memoryDescription(app.memoryBytes)) in total."))
             }
             for group in topCPU where group.kind == .app && group.cpuPercent >= 10 {
-                let ownName = group.bundlePath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
-                let helper = group.processes.filter {
-                    $0.name.caseInsensitiveCompare(group.displayName) != .orderedSame
-                        && (ownName == nil || $0.name.caseInsensitiveCompare(ownName!) != .orderedSame)
-                }.sorted { $0.cpuPercent == $1.cpuPercent ? $0.pid < $1.pid : $0.cpuPercent > $1.cpuPercent }.first
+                let ownNames = [group.displayName] + (group.bundlePath.map { [URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent] } ?? [])
+                let helper = group.processes
+                    .filter { process in !ownNames.contains { process.name.caseInsensitiveCompare($0) == .orderedSame } }
+                    .min { $0.cpuPercent == $1.cpuPercent ? $0.pid < $1.pid : $0.cpuPercent > $1.cpuPercent }
                 if let helper, helper.cpuPercent >= group.cpuPercent * 0.6 {
                     insights.append(UsageInsight(id: "dominant-helper:\(group.id)", severity: .notice,
                         symbol: "arrow.down.right.circle", text: "Most of \(group.displayName)'s CPU is from \(helper.name)."))
@@ -276,9 +271,8 @@ public enum UsageAnalyzer {
         }
     }
 
-    private static func addingMemory(_ first: UInt64, _ second: UInt64) -> UInt64 {
-        let (sum, overflow) = first.addingReportingOverflow(second)
-        return overflow ? UInt64.max : sum
+    private static func executableID(_ process: ProcessSample) -> String {
+        process.executablePath.map { "exe:\($0)" } ?? "name:\(process.name)"
     }
 
     private static func cpuOrder(_ first: ConsumerGroup, _ second: ConsumerGroup) -> Bool {

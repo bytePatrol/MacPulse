@@ -92,3 +92,11 @@ public enum MetricsError: Error, Equatable, Sendable {
     /// Volume capacity could not be read.
     case volumeInfoUnavailable(path: String)
 }
+
+extension UInt64 {
+    /// `self + other`, clamped to `UInt64.max` instead of trapping on overflow.
+    func addingSaturating(_ other: UInt64) -> UInt64 {
+        let (sum, overflow) = addingReportingOverflow(other)
+        return overflow ? .max : sum
+    }
+}

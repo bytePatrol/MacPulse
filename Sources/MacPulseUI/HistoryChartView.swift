@@ -54,20 +54,12 @@ public struct HistoryChartView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
-        )
+        .cardBackground()
     }
 
     private var headerView: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.headline)
-                .foregroundStyle(tintColor)
-                .frame(width: 24, height: 24)
-                .background(tintColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            IconBadge(icon: icon, color: tintColor)
 
             Text(title)
                 .font(.headline)
